@@ -1,4 +1,19 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://github.com/vercel/next.js/tree/canary/packages/create-next-app).
+# Sahaay AI - GenAI Recovery & Prevention Platform
+
+Sahaay AI is a premium, GenAI-powered recovery and wellness companion designed to support individuals navigating stress and recovery.
+
+### Features
+1. **Welcome Screen:** Starts with a wave-animated floating welcome screen that transitions automatically after 3 seconds.
+2. **Onboarding Name Entry:** Features a personalized name onboarding step before mode selection to create a warmer, tailored check-in dialogue.
+3. **Flexible Interventions:** Users choose between `💬 Chat` and `🎙️ Speak` options to communicate using text or native speech-to-text input.
+4. **Voice playback controls:** Features built-in Play, Pause, Resume, and Stop controls mapped locally next to all AI response bubbles.
+5. **Split-Pane Dashboard:** A responsive layout separating 12 demographic-specific stressors (Men, Women, Youth, Elderly) in a clean 2-column grid.
+6. **Zero-Typing Coping Triggers:** Tapping any stress category instantly injects specialized coping queries into the active chat companion.
+7. **Monochrome Themes:** Premium B&W Theme with independent header dropdown toggles for Light/Dark modes and Languages.
+8. **WhatsApp Supporter Alert:** Urgent alerts (`📲 WhatsApp Alert`) immediately compile chat logs into an AI safety report and send them to guardians via Twilio WhatsApp API.
+9. **Localization Dictionary:** All user-facing strings are decoupled into a localized dictionary for English and Telugu, with strict clinical safety guardrails.
+
+---
 
 ## Getting Started
 
