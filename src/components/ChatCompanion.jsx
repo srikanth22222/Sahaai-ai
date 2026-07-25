@@ -1,5 +1,5 @@
 "use client";
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import Button from "./ui/Button";
 import Input from "./ui/Input";
 import AlertModal from "./AlertModal";
@@ -46,13 +46,8 @@ export default function ChatCompanion({ profile, onBack, injectedMessage }) {
   // Dynamic suggestions based on active language dictionary
   const suggestions = t.suggestions;
 
-  // Scroll chat thread to bottom
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
-
   // Load history from localStorage
-  const loadHistoryFromStorage = () => {
+  const loadHistoryFromStorage = useCallback(() => {
     try {
       const raw = window.localStorage.getItem("sahaay_chat_history");
       if (raw) {
@@ -63,67 +58,124 @@ export default function ChatCompanion({ profile, onBack, injectedMessage }) {
     } catch (e) {
       console.error("Failed to load chat history", e);
     }
-  };
+  }, []);
 
-  useEffect(() => {
-    loadHistoryFromStorage();
-  }, [showHistoryModal]);
-
-  // Auto-save history when messages update
-  useEffect(() => {
-    if (messages.length > 1) {
-      try {
-        const raw = window.localStorage.getItem("sahaay_chat_history");
-        let list = raw ? JSON.parse(raw) : [];
-        const sessionId = profile.sessionId || "current_session";
-        
-        const timestamp = new Date().toLocaleString();
-        const firstUserMsg = messages.find(m => m.sender === "user")?.text || "Session Log";
-        const previewText = firstUserMsg.length > 35 ? firstUserMsg.slice(0, 35) + "..." : firstUserMsg;
-
-        const sessionObj = {
-          id: sessionId,
-          date: timestamp,
-          messages: messages,
-          preview: previewText,
-          count: messages.length
-        };
-
-        const existingIdx = list.findIndex(s => s.id === sessionId);
-        if (existingIdx >= 0) {
-          list[existingIdx] = sessionObj;
-        } else {
-          list.unshift(sessionObj);
-        }
-
-        window.localStorage.setItem("sahaay_chat_history", JSON.stringify(list.slice(0, 15)));
-        setSavedSessions(list.slice(0, 15));
-      } catch (e) {
-        console.error("Failed to save session history", e);
-      }
+  // Text-to-Speech playback (Voice Out)
+  const speakText = useCallback((text, idx = null) => {
+    if (!window.speechSynthesis) {
+      setError(t.micDenied);
+      return;
     }
-  }, [messages, profile.sessionId]);
-
-  // Restore a past session from history
-  const handleRestoreSession = (session) => {
-    if (session && session.messages) {
-      setMessages(session.messages);
-      setShowHistoryModal(false);
-    }
-  };
-
-  // Clear all history logs
-  const handleClearHistory = () => {
+    
     try {
-      window.localStorage.removeItem("sahaay_chat_history");
-      setSavedSessions([]);
-    } catch (e) {
-      console.error(e);
+      window.speechSynthesis.cancel();
+      const cleanText = text.replace(/[\uE000-\uF8FF]|\uD83C[\uDC00-\uDFFF]|\uD83D[\uDC00-\uDFFF]|[\u2011-\u26FF]|\uD83E[\uDD10-\uDDFF]/g, "");
+
+      const utterance = new SpeechSynthesisUtterance(cleanText);
+      utterance.lang = isTelugu ? "te-IN" : "en-US";
+      
+      utterance.onstart = () => {
+        setSpeechState("speaking");
+        if (idx !== null) {
+          setActiveSpeechIdx(idx);
+        }
+        setError("");
+      };
+      
+      utterance.onend = () => {
+        setSpeechState("stopped");
+        setActiveSpeechIdx(null);
+      };
+      
+      utterance.onerror = (e) => {
+        console.warn("Speech Synthesis Error:", e);
+        setSpeechState("stopped");
+        setActiveSpeechIdx(null);
+      };
+
+      window.speechSynthesis.speak(utterance);
+    } catch (err) {
+      console.error("Speech Synthesis Exception:", err);
+      setError("Failed to initialize system speaker.");
+      setSpeechState("stopped");
+      setActiveSpeechIdx(null);
     }
-  };
+  }, [isTelugu, t.micDenied]);
+
+  const handlePauseSpeech = useCallback(() => {
+    if (window.speechSynthesis && window.speechSynthesis.speaking) {
+      window.speechSynthesis.pause();
+      setSpeechState("paused");
+    }
+  }, []);
+
+  const handleResumeSpeech = useCallback(() => {
+    if (window.speechSynthesis && window.speechSynthesis.paused) {
+      window.speechSynthesis.resume();
+      setSpeechState("speaking");
+    }
+  }, []);
+
+  const handleStopSpeech = useCallback(() => {
+    if (window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+      setSpeechState("stopped");
+      setActiveSpeechIdx(null);
+    }
+  }, []);
+
+  const handleSendMessage = useCallback(async (textToSend) => {
+    if (!textToSend.trim()) return;
+
+    const userMessage = { sender: "user", text: textToSend };
+    setMessages((prev) => [...prev, userMessage]);
+    setInputValue("");
+    setLoading(true);
+    setError("");
+
+    try {
+      const history = messages
+        .slice(-6)
+        .map((m) => `${m.sender === "user" ? "User" : "Companion"}: ${m.text}`)
+        .join("\n");
+
+      const response = await fetch("/api/gemini", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "chatCompanion",
+          payload: {
+            text: textToSend,
+            history: history,
+            triggers: profile.triggers,
+            copingActivities: profile.copingActivities,
+            supporterName: profile.supporterName,
+            language: lang,
+          },
+        }),
+      });
+
+      if (!response.ok) throw new Error("Failed to receive companion reply.");
+      const data = await response.json();
+
+      const aiText = data.reply;
+      setMessages((prev) => [...prev, { sender: "ai", text: aiText }]);
+      speakText(aiText, messages.length + 1); // Bind speech feedback controls to this reply bubble index
+    } catch (err) {
+      console.error(err);
+      const fallbackErrorMsg = t.fallbackError;
+      setMessages((prev) => [
+        ...prev,
+        { sender: "ai", text: fallbackErrorMsg },
+      ]);
+      speakText(fallbackErrorMsg, messages.length + 1);
+    } finally {
+      setLoading(false);
+    }
+  }, [messages, profile, lang, speakText, t.fallbackError]);
 
   // Direct Twilio WhatsApp Send helper
-  const triggerDirectTwilioSend = async (targetGuardian) => {
+  const triggerDirectTwilioSend = useCallback(async (targetGuardian) => {
     try {
       setError("🚀 Dispatching WhatsApp alert via Twilio...");
       const chatContext = messages
@@ -174,9 +226,9 @@ export default function ChatCompanion({ profile, onBack, injectedMessage }) {
       console.error(e);
       setShowAlertModal(true);
     }
-  };
+  }, [messages]);
 
-  const handleReportButtonClick = () => {
+  const handleReportButtonClick = useCallback(() => {
     try {
       const stored = window.localStorage.getItem("sahaay_guardian");
       if (stored) {
@@ -191,146 +243,28 @@ export default function ChatCompanion({ profile, onBack, injectedMessage }) {
     }
     // If details not added, open modal for user to add details
     setShowAlertModal(true);
-  };
+  }, [triggerDirectTwilioSend]);
 
-  // Listen for external demographic stress injections or modal triggers
-  useEffect(() => {
-    if (injectedMessage) {
-      if (injectedMessage.sendTwilioDirect && injectedMessage.guardian) {
-        triggerDirectTwilioSend(injectedMessage.guardian);
-      } else if (injectedMessage.openModal) {
-        setShowAlertModal(true);
-      } else if (injectedMessage.text) {
-        handleSendMessage(injectedMessage.text);
-      }
+  // Restore a past session from history
+  const handleRestoreSession = useCallback((session) => {
+    if (session && session.messages) {
+      setMessages(session.messages);
+      setShowHistoryModal(false);
     }
-  }, [injectedMessage]);
-
-  // Clean up speech synthesis on close/unmount
-  useEffect(() => {
-    return () => {
-      if (window.speechSynthesis) {
-        window.speechSynthesis.cancel();
-      }
-    };
   }, []);
 
-  // Text-to-Speech playback (Voice Out)
-  const speakText = (text, idx = null) => {
-    if (!window.speechSynthesis) {
-      setError(t.micDenied);
-      return;
-    }
-    
+  // Clear all history logs
+  const handleClearHistory = useCallback(() => {
     try {
-      window.speechSynthesis.cancel();
-      const cleanText = text.replace(/[\uE000-\uF8FF]|\uD83C[\uDC00-\uDFFF]|\uD83D[\uDC00-\uDFFF]|[\u2011-\u26FF]|\uD83E[\uDD10-\uDDFF]/g, "");
-
-      const utterance = new SpeechSynthesisUtterance(cleanText);
-      utterance.lang = isTelugu ? "te-IN" : "en-US";
-      
-      utterance.onstart = () => {
-        setSpeechState("speaking");
-        if (idx !== null) {
-          setActiveSpeechIdx(idx);
-        }
-        setError("");
-      };
-      
-      utterance.onend = () => {
-        setSpeechState("stopped");
-        setActiveSpeechIdx(null);
-      };
-      
-      utterance.onerror = (e) => {
-        console.warn("Speech Synthesis Error:", e);
-        setSpeechState("stopped");
-        setActiveSpeechIdx(null);
-      };
-
-      window.speechSynthesis.speak(utterance);
-    } catch (err) {
-      console.error("Speech Synthesis Exception:", err);
-      setError("Failed to initialize system speaker.");
-      setSpeechState("stopped");
-      setActiveSpeechIdx(null);
+      window.localStorage.removeItem("sahaay_chat_history");
+      setSavedSessions([]);
+    } catch (e) {
+      console.error(e);
     }
-  };
-
-  const handlePauseSpeech = () => {
-    if (window.speechSynthesis && window.speechSynthesis.speaking) {
-      window.speechSynthesis.pause();
-      setSpeechState("paused");
-    }
-  };
-
-  const handleResumeSpeech = () => {
-    if (window.speechSynthesis && window.speechSynthesis.paused) {
-      window.speechSynthesis.resume();
-      setSpeechState("speaking");
-    }
-  };
-
-  const handleStopSpeech = () => {
-    if (window.speechSynthesis) {
-      window.speechSynthesis.cancel();
-      setSpeechState("stopped");
-      setActiveSpeechIdx(null);
-    }
-  };
-
-  const handleSendMessage = async (textToSend) => {
-    if (!textToSend.trim()) return;
-
-    const userMessage = { sender: "user", text: textToSend };
-    setMessages((prev) => [...prev, userMessage]);
-    setInputValue("");
-    setLoading(true);
-    setError("");
-
-    try {
-      const history = messages
-        .slice(-6)
-        .map((m) => `${m.sender === "user" ? "User" : "Companion"}: ${m.text}`)
-        .join("\n");
-
-      const response = await fetch("/api/gemini", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "chatCompanion",
-          payload: {
-            text: textToSend,
-            history: history,
-            triggers: profile.triggers,
-            copingActivities: profile.copingActivities,
-            supporterName: profile.supporterName,
-            language: lang,
-          },
-        }),
-      });
-
-      if (!response.ok) throw new Error("Failed to receive companion reply.");
-      const data = await response.json();
-
-      const aiText = data.reply;
-      setMessages((prev) => [...prev, { sender: "ai", text: aiText }]);
-      speakText(aiText, messages.length + 1); // Bind speech feedback controls to this reply bubble index
-    } catch (err) {
-      console.error(err);
-      const fallbackErrorMsg = t.fallbackError;
-      setMessages((prev) => [
-        ...prev,
-        { sender: "ai", text: fallbackErrorMsg },
-      ]);
-      speakText(fallbackErrorMsg, messages.length + 1);
-    } finally {
-      setLoading(false);
-    }
-  };
+  }, []);
 
   // Speech recognition (Voice In)
-  const startVoiceInput = () => {
+  const startVoiceInput = useCallback(() => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
       setError("Speech recognition is not supported in this browser.");
@@ -367,7 +301,68 @@ export default function ChatCompanion({ profile, onBack, injectedMessage }) {
     };
 
     recognition.start();
-  };
+  }, [isTelugu, handleSendMessage, t.micDenied, t.didNotHear]);
+
+  // ==================== EFFECTS ====================
+
+  // Scroll chat thread to bottom
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages]);
+
+  // Listen for external demographic stress injections or modal triggers
+  useEffect(() => {
+    if (injectedMessage) {
+      if (injectedMessage.sendTwilioDirect && injectedMessage.guardian) {
+        triggerDirectTwilioSend(injectedMessage.guardian);
+      } else if (injectedMessage.openModal) {
+        setShowAlertModal(true);
+      } else if (injectedMessage.text) {
+        handleSendMessage(injectedMessage.text);
+      }
+    }
+  }, [injectedMessage, triggerDirectTwilioSend, handleSendMessage]);
+
+  // Refresh history list when history modal state turns true
+  useEffect(() => {
+    if (showHistoryModal) {
+      loadHistoryFromStorage();
+    }
+  }, [showHistoryModal, loadHistoryFromStorage]);
+
+  // Auto-save history logs silently to localStorage on message updates
+  useEffect(() => {
+    if (messages.length > 2) {
+      try {
+        const raw = window.localStorage.getItem("sahaay_chat_history");
+        let list = raw ? JSON.parse(raw) : [];
+        const sessionId = profile.sessionId || "current_session";
+        
+        const timestamp = new Date().toLocaleString();
+        const firstUserMsg = messages.find(m => m.sender === "user")?.text || "Session Log";
+        const previewText = firstUserMsg.length > 35 ? firstUserMsg.slice(0, 35) + "..." : firstUserMsg;
+
+        const sessionObj = {
+          id: sessionId,
+          date: timestamp,
+          messages: messages,
+          preview: previewText,
+          count: messages.length
+        };
+
+        const existingIdx = list.findIndex(s => s.id === sessionId);
+        if (existingIdx >= 0) {
+          list[existingIdx] = sessionObj;
+        } else {
+          list.unshift(sessionObj);
+        }
+
+        window.localStorage.setItem("sahaay_chat_history", JSON.stringify(list.slice(0, 15)));
+      } catch (e) {
+        console.error("Failed to save session history", e);
+      }
+    }
+  }, [messages, profile.sessionId]);
 
   return (
     <div className="flex flex-col bg-white dark:bg-black border border-black/10 dark:border-white/10 rounded-2xl w-full max-w-lg mx-auto h-[550px] max-h-[calc(100vh-180px)] min-h-[420px] text-black dark:text-white overflow-hidden shadow-2xl relative transition-colors duration-300">
@@ -662,7 +657,7 @@ export default function ChatCompanion({ profile, onBack, injectedMessage }) {
                     </span>
                   </div>
                   <p className="text-xs text-black/70 dark:text-gray-300 italic font-mono truncate">
-                    "{session.preview}"
+                    &quot;{session.preview}&quot;
                   </p>
                 </div>
               ))

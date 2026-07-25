@@ -147,7 +147,7 @@ export default function Home() {
           </div>
 
           <blockquote className="text-sm text-black/60 dark:text-gray-300 italic border-l-2 border-black/30 dark:border-white/40 pl-3 py-1">
-            "{t.quote}"
+            &quot;{t.quote}&quot;
           </blockquote>
           
           <p className="text-xs text-black/70 dark:text-gray-400 leading-relaxed">
@@ -452,7 +452,7 @@ export default function Home() {
         {/* Mobile Quote & Sub-header Note */}
         <div className="flex flex-col items-center w-full mt-1 select-none">
           <span className="md:hidden text-[10px] font-bold italic text-center mb-1">
-            "{t.quote}"
+            &quot;{t.quote}&quot;
           </span>
           <div className="text-[10px] uppercase tracking-widest font-extrabold animate-pulse">
             🛡️ 100% Secret & Secure

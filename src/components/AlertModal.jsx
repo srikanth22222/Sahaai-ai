@@ -1,54 +1,62 @@
 "use client";
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import Button from "./ui/Button";
 import Input from "./ui/Input";
 import { TRANSLATIONS } from "../constants/translations";
 
 export default function AlertModal({ isOpen, onClose, messages, isTelugu, setError }) {
-  const [guardian, setGuardian] = useState(null);
-  const [guardianName, setGuardianName] = useState("");
-  const [guardianPhone, setGuardianPhone] = useState("");
+  const langKey = isTelugu ? "telugu" : "english";
+  const t = TRANSLATIONS[langKey];
+
+  // Initialize states cleanly from localStorage directly to avoid cascading render effects
+  const [guardian, setGuardian] = useState(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const stored = window.localStorage.getItem("sahaay_guardian");
+        return stored ? JSON.parse(stored) : null;
+      } catch (e) {
+        return null;
+      }
+    }
+    return null;
+  });
+
+  const [guardianName, setGuardianName] = useState(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const stored = window.localStorage.getItem("sahaay_guardian");
+        return stored ? JSON.parse(stored).name || "" : "";
+      } catch (e) {
+        return "";
+      }
+    }
+    return "";
+  });
+
+  const [guardianPhone, setGuardianPhone] = useState(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const stored = window.localStorage.getItem("sahaay_guardian");
+        return stored ? JSON.parse(stored).phone || "" : "";
+      } catch (e) {
+        return "";
+      }
+    }
+    return "";
+  });
+
   const [curatingAlert, setCuratingAlert] = useState(false);
   const [curatedReport, setCuratedReport] = useState(null);
   const [twilioStatus, setTwilioStatus] = useState(""); // sending | success | fallback
 
-  const langKey = isTelugu ? "telugu" : "english";
-  const t = TRANSLATIONS[langKey];
-
-  // Load guardian settings from localStorage on open
-  useEffect(() => {
-    if (isOpen) {
-      try {
-        const stored = window.localStorage.getItem("sahaay_guardian");
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          setGuardian(parsed);
-          setGuardianName(parsed.name || "");
-          setGuardianPhone(parsed.phone || "");
-        }
-      } catch (e) {
-        console.error("Failed to load guardian settings", e);
-      }
-    }
-  }, [isOpen]);
-
-  // Trigger report curation automatically once a guardian is loaded
-  useEffect(() => {
-    if (isOpen && guardian) {
-      handleCurateAlertFromChat(guardian);
-    }
-  }, [isOpen, guardian]);
-
-  if (!isOpen) return null;
-
   // Phone Validation Regex
-  const validatePhoneNumber = (num) => {
+  const validatePhoneNumber = useCallback((num) => {
     const regex = /^\+[1-9]\d{9,14}$/;
     return regex.test(num.trim().replace(/\s+/g, ""));
-  };
+  }, []);
 
   // Save guardian details to local storage
-  const handleSaveGuardian = (e) => {
+  const handleSaveGuardian = useCallback((e) => {
     e.preventDefault();
     setError("");
     const cleanPhone = guardianPhone.trim().replace(/\s+/g, "");
@@ -65,10 +73,10 @@ export default function AlertModal({ isOpen, onClose, messages, isTelugu, setErr
     const g = { name: guardianName.trim(), phone: cleanPhone };
     setGuardian(g);
     window.localStorage.setItem("sahaay_guardian", JSON.stringify(g));
-  };
+  }, [guardianName, guardianPhone, t.nameRequiredError, t.validationError, validatePhoneNumber, setError]);
 
   // Compile report from active chat log
-  const handleCurateAlertFromChat = async (activeGuardian = guardian) => {
+  const handleCurateAlertFromChat = useCallback(async (activeGuardian = guardian) => {
     if (!activeGuardian) return;
     setCuratingAlert(true);
     setTwilioStatus("");
@@ -100,10 +108,10 @@ export default function AlertModal({ isOpen, onClose, messages, isTelugu, setErr
     } finally {
       setCuratingAlert(false);
     }
-  };
+  }, [messages, guardian, setError, t.noReportCompiled]);
 
   // Send WhatsApp Alert programmatically using Twilio API, fallback to wa.me links
-  const handleSendTwilioAlert = async () => {
+  const handleSendTwilioAlert = useCallback(async () => {
     if (!curatedReport || !guardian) return;
     setTwilioStatus("sending");
     try {
@@ -135,7 +143,35 @@ export default function AlertModal({ isOpen, onClose, messages, isTelugu, setErr
         setTwilioStatus("");
       }, 1200);
     }
-  };
+  }, [curatedReport, guardian]);
+
+  // ==================== EFFECTS ====================
+
+  // Load guardian details if changed from localStorage on Modal Open
+  useEffect(() => {
+    if (isOpen) {
+      try {
+        const stored = window.localStorage.getItem("sahaay_guardian");
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          setGuardian(parsed);
+          setGuardianName(parsed.name || "");
+          setGuardianPhone(parsed.phone || "");
+        }
+      } catch (e) {
+        console.error("Failed to load settings", e);
+      }
+    }
+  }, [isOpen]);
+
+  // Trigger report curation automatically once a guardian is loaded
+  useEffect(() => {
+    if (isOpen && guardian) {
+      handleCurateAlertFromChat(guardian);
+    }
+  }, [isOpen, guardian, handleCurateAlertFromChat]);
+
+  if (!isOpen) return null;
 
   return (
     <div className="absolute inset-0 bg-white dark:bg-black border border-black/10 dark:border-white/10 text-black dark:text-white z-50 flex flex-col p-6 animate-fadeIn overflow-y-auto">
