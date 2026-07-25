@@ -1,14 +1,43 @@
 import { NextResponse } from "next/server";
 
+const ALLOWED_ACTIONS = new Set(["intervention", "regenerateScript", "caregiverCoach", "summarizeResource", "curateReport", "chatCompanion"]);
+const MAX_FIELD_LENGTH = 1_500;
+
+function text(value, fallback = "Not specified") {
+  if (typeof value !== "string") return fallback;
+  return value.trim().slice(0, MAX_FIELD_LENGTH) || fallback;
+}
+
+export function validateRequest(body) {
+  if (!body || typeof body !== "object" || !ALLOWED_ACTIONS.has(body.action)) return null;
+  const payload = body.payload && typeof body.payload === "object" ? body.payload : {};
+  return {
+    action: body.action,
+    payload: Object.fromEntries(Object.entries(payload).map(([key, value]) => [key, text(value)])),
+  };
+}
+
+export function parseModelResponse(rawText) {
+  const parsed = JSON.parse(rawText.trim());
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("The AI response was not a JSON object.");
+  }
+  return parsed;
+}
+
 export async function POST(request) {
   try {
-    const { action, payload } = await request.json();
+    const validated = validateRequest(await request.json());
+    if (!validated) {
+      return NextResponse.json({ error: "Provide a supported action and payload." }, { status: 400 });
+    }
+    const { action, payload } = validated;
 
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
       return NextResponse.json(
-        { error: "GEMINI_API_KEY environment variable is not configured." },
-        { status: 500 }
+        { error: "The AI support service is unavailable. Please use the immediate support actions below." },
+        { status: 503 }
       );
     }
 
@@ -90,6 +119,49 @@ Format:
   "summary": "A 2-3 sentence clear summary of the resource.",
   "relevance": "A 1-2 sentence explanation of why this matters to them right now."
 }`;
+    } else if (action === "curateReport") {
+      prompt = `You are a clinical AI safety assistant helping someone in recovery.
+The user dictated this voice message: "${payload.transcript}".
+Assess their risk level and curate a structured safety report to send to their contact.
+
+Format the output strictly as a JSON object:
+{
+  "riskLevel": "Low" | "Medium" | "High" | "Critical",
+  "summary": "Brief 1-sentence description of their current state.",
+  "keyNeeds": [
+    "Need 1",
+    "Need 2"
+  ],
+  "formattedText": "Write a message for WhatsApp (including emojis and clean formatting) to send to their supporter ${payload.supporterName || "trusted contact"}. It should summarize their state, risk level, and ask for support."
+}`;
+    } else if (action === "chatCompanion") {
+      prompt = `You are a warm, clinical-expert AI recovery companion.
+The user is navigating substance use recovery, wellness, and mental/physical health.
+User safety profile:
+- Triggers: ${payload.triggers || "Not specified"}
+- Coping activities: ${payload.copingActivities || "Not specified"}
+- Supporter: ${payload.supporterName || "trusted contact"}
+
+Conversation history:
+${payload.history || "No previous history"}
+
+User message: "${payload.text}"
+
+Respond with these strict rules:
+1. GUARDRAIL: If the user's message is completely unrelated to recovery, wellness, health, stress, or emotional support (e.g., asking for programming help, general knowledge trivia, recipe instructions, or mathematical calculations), you MUST refuse to answer general queries and guide them back to health, recovery, or grounding support.
+   Example refusal response: "I am here to support you with wellness, recovery, and stress management. Let's focus on how you are feeling or practice a calming grounding exercise."
+   If the language is Telugu, write this refusal in Telugu script.
+2. Avoid judgment or diagnosing.
+3. Keep the reply very short (max 2 sentences).
+4. Suggest grounding, urge-surfing, or connecting with their supporter if they mention triggers or cravings.
+5. Ask EXACTLY ONE simple, open-ended question at the end to keep the flow manageable.
+6. You must respond strictly in the preferred language: ${payload.language || "english"}.
+   - If language is "telugu", write the reply in Telugu script (e.g., "మీరు ఎలా ఉన్నారు?").
+
+Format the output strictly as a JSON object:
+{
+  "reply": "The response text."
+}`;
     } else {
       return NextResponse.json({ error: "Invalid action." }, { status: 400 });
     }
@@ -109,10 +181,10 @@ Format:
     });
 
     if (!response.ok) {
-      const errorText = await response.text();
+      console.error("Gemini API returned an error", response.status);
       return NextResponse.json(
-        { error: `Gemini API error: ${errorText}` },
-        { status: response.status }
+        { error: "AI support could not be generated right now. Please try again or contact your supporter." },
+        { status: 502 }
       );
     }
 
@@ -126,12 +198,12 @@ Format:
       );
     }
 
-    const parsedData = JSON.parse(rawText.trim());
+    const parsedData = parseModelResponse(rawText);
     return NextResponse.json(parsedData);
   } catch (error) {
     console.error("API Route Error:", error);
     return NextResponse.json(
-      { error: "Failed to process request.", details: error.message },
+      { error: "We could not process that request. Please try again." },
       { status: 500 }
     );
   }
